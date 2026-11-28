@@ -1,4 +1,4 @@
-_commit: c168aa3
+_commit: 0356ad6
 _src_path: git@github.com:mizucopo/repo-template.git
 author_email: mizu.copo@gmail.com
 author_name: みず
@@ -10,6 +10,7 @@ docker_quality_smoke_offline: false
 docker_quality_test_target: ''
 docker_registry: mizucopo
 docker_release_platforms: []
+docker_release_smoke_offline: false
 docker_release_tag_prefix: ''
 docker_smoke_command: ffmpeg -version
 dockerfile_path: Dockerfile
