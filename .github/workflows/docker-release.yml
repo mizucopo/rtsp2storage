@@ -24,6 +24,7 @@ jobs:
       publish: ${{ steps.prepare.outputs.publish || 'false' }}
       release_sha: ${{ steps.prepare.outputs.release_sha }}
       release_tag: ${{ steps.prepare.outputs.release_tag }}
+      finalized: ${{ steps.tag-state.outputs.tag_exists }}
       version: ${{ steps.prepare.outputs.version }}
     steps:
       - name: Validate release branch
@@ -37,7 +38,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Number latest main and reserve its tag
+      - name: Prepare an immutable release candidate
         id: prepare
         env:
           GH_TOKEN: ${{ github.token }}
@@ -49,6 +50,15 @@ jobs:
           DOCKERHUB_USERNAME: "mizucopo"
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN || secrets.DOCKER_TOKEN }}
         run: python3 -I .github/scripts/release.py prepare
+      - name: Inspect candidate tag state
+        id: tag-state
+        if: steps.prepare.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_SHA: ${{ steps.prepare.outputs.release_sha }}
+        run: |
+          python3 -I .github/scripts/release.py checkout-numbered
+          python3 -I .github/scripts/release.py release-tag-state
 
   release:
     needs: prepare
@@ -76,20 +86,6 @@ jobs:
           export RELEASE_PLAN_OUTPUT="$RUNNER_TEMP/release-plan.json"
           printf 'RELEASE_PLAN_OUTPUT=%s\n' "$RELEASE_PLAN_OUTPUT" >> "$GITHUB_ENV"
           python3 -I .github/scripts/release.py plan
-
-
-      - name: Inspect versioned image
-        id: image-state
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 -I .github/scripts/release.py image-state
-      - name: Classify release version
-        id: metadata
-        run: |
-          is_prerelease="$(jq -er '.publication.is_prerelease | select(type == "boolean") | tostring' "$RELEASE_PLAN_OUTPUT")"
-          echo "is_prerelease=$is_prerelease" >> "$GITHUB_OUTPUT"
-          has_latest_image="$(jq -er '.publication.latest_image != null | tostring' "$RELEASE_PLAN_OUTPUT")"
-          echo "has_latest_image=$has_latest_image" >> "$GITHUB_OUTPUT"
       - name: Inspect GitHub Release
         id: release-state
         env:
@@ -248,51 +244,65 @@ jobs:
               echo "release_id=$release_id"
             fi
           } >> "$GITHUB_OUTPUT"
-      - name: Reject incomplete public release
-        if: steps.release-state.outputs.release_exists == 'true' && steps.release-state.outputs.release_is_draft != 'true' && steps.image-state.outputs.version_exists != 'true'
+
+
+      - name: Classify release version
+        id: metadata
         run: |
-          echo '::error::Published versioned image is missing; refusing to overwrite the release.'
-          exit 1
-      - name: Verify existing image ownership
-        if: steps.image-state.outputs.version_exists == 'true'
+          is_prerelease="$(jq -er '.publication.is_prerelease | select(type == "boolean") | tostring' "$RELEASE_PLAN_OUTPUT")"
+          echo "is_prerelease=$is_prerelease" >> "$GITHUB_OUTPUT"
+          has_latest_image="$(jq -er '.publication.latest_image != null | tostring' "$RELEASE_PLAN_OUTPUT")"
+          echo "has_latest_image=$has_latest_image" >> "$GITHUB_OUTPUT"
+      - name: Inspect image staging reference
+        id: staging
+        if: steps.release-state.outputs.tag_exists != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.image-state.outputs.image_tag }}
-        run: bash .github/scripts/manage-docker-image-owner.sh verify "$TAG"
-      - name: Build and validate native image
-        if: steps.image-state.outputs.version_exists != 'true'
-        run: |
-          docker build --check .
-          docker build -t release-check .
-          docker run --rm release-check ffmpeg -version
+        run: python3 -I .github/scripts/release.py image-stage-plan
+      - name: Validate Docker build definition
+        if: steps.release-state.outputs.tag_exists != 'true'
+        run: docker build --check .
 
       - name: Set up Docker Buildx
-        if: steps.image-state.outputs.version_exists != 'true'
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Login to Docker Hub
-        if: steps.image-state.outputs.version_exists != 'true'
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           username: "mizucopo"
           password: ${{ secrets.DOCKERHUB_TOKEN || secrets.DOCKER_TOKEN }}
 
-      - name: Reserve image ownership
-        if: steps.image-state.outputs.version_exists != 'true'
-        env:
-          TAG: ${{ steps.image-state.outputs.image_tag }}
-        run: bash .github/scripts/manage-docker-image-owner.sh record "$TAG"
-      - name: Build and push immutable image
-        if: steps.image-state.outputs.version_exists != 'true'
+      - name: Build candidate image
+        id: build-image
+        if: steps.release-state.outputs.tag_exists != 'true'
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           push: true
-          tags: mizucopo/rtsp2storage:${{ steps.image-state.outputs.image_tag }}
-      - name: Verify published image
+          tags: mizucopo/rtsp2storage:${{ steps.staging.outputs.stage_tag }}
+      - name: Verify candidate image digest
+        id: verified-image
+        if: steps.release-state.outputs.tag_exists != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 -I .github/scripts/release.py image-verify
+          BUILT_IMAGE_DIGEST: ${{ steps.build-image.outputs.digest }}
+        run: python3 -I .github/scripts/release.py image-stage-verify
+      - name: Smoke test candidate image
+        if: steps.release-state.outputs.tag_exists != 'true'
+        env:
+          DIGEST: ${{ steps.verified-image.outputs.digest }}
+
+        run: |
+          image="mizucopo/rtsp2storage@$DIGEST"
+          docker pull "$image"
+          docker tag "$image" release-check
+          docker run --rm release-check ffmpeg -version
+
+      - name: Finalize Git tag and publish verified image
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERIFIED_IMAGE_DIGEST: ${{ steps.verified-image.outputs.digest }}
+        run: python3 -I .github/scripts/release.py publish-images
       - name: Create GitHub Release
         id: create-release
         if: steps.release-state.outputs.release_exists != 'true'
