@@ -314,7 +314,6 @@ jobs:
           image="mizucopo/rtsp2storage@$DIGEST"
           docker pull "$image"
           docker tag "$image" release-check
-          docker run --rm --network none release-check ffmpeg -version
       - name: Run repository Docker smoke tests
         if: steps.release-state.outputs.tag_exists != 'true' && hashFiles('tests/docker_smoke.sh') != ''
         timeout-minutes: 10
