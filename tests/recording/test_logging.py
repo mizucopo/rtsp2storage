@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 
-ENTRYPOINT = Path(__file__).resolve().parents[2] / "docker" / "ffmpeg.sh"
+ENTRYPOINT = Path(__file__).resolve().parents[2] / "src" / "entrypoint.sh"
 URL = "rtsp://dummy-user:p%40ss+[.*]\\word@camera.invalid/live?token=private&x=1"
 
 
