@@ -5,12 +5,11 @@ RUN apk add --no-cache coreutils ffmpeg tzdata \
     && echo "Asia/Tokyo" > /etc/timezone \
     && apk del tzdata
 
-COPY docker/ffmpeg.sh /ffmpeg.sh
-RUN chmod +x /ffmpeg.sh
+COPY --chmod=755 src/entrypoint.sh /docker-entrypoint.sh
 
 WORKDIR /videos
 
 ENV RTSP_URL=rtsp://example.com/live \
     SEGMENT_TIME=3600
 
-CMD ["/bin/sh", "/ffmpeg.sh"]
+CMD ["/bin/sh", "/docker-entrypoint.sh"]

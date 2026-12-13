@@ -51,8 +51,8 @@ Docker Desktop 29.8.2 / BuildKit 0.33.1、Apple arm64 ホスト、Docker VM 12 C
 amd64/arm64 を含む OCI index。サーバーの amd64 起動も確認済み。内部 network のみでポート公開なし。
 
 320×180 / 25 fps / GOP 50 の H.264（B frame あり）、H.265 と 48 kHz stereo AAC の 12 秒 fixture を
-配布版で生成し、ループして RTSP/TCP 配信した。各ケースの両コンテナは同じ配信・同じ修正版
-/ffmpeg.sh・SEGMENT_TIME=4 を使う。両版の開始から 13 秒後に入力を終了するか、
+配布版で生成し、ループして RTSP/TCP 配信した。各ケースの両コンテナは同じ配信・同じ修正版の
+[録画スクリプト](../src/entrypoint.sh)・`SEGMENT_TIME=4` を使った。両版の開始から 13 秒後に入力を終了するか、
 両録画を docker stop --time 10 で停止した。
 
 | 入力 / 終了方法 | 修正版 7.1.1 | 修正版 8.1.2 |
