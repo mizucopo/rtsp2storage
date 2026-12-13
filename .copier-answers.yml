@@ -1,4 +1,4 @@
-_commit: 6136b31
+_commit: 4afca0b
 _src_path: git@github.com:mizucopo/repo-template.git
 author_email: mizu.copo@gmail.com
 author_name: みず
@@ -6,12 +6,11 @@ docker_build_context_rules:
 - '!docker/'
 - docker/**
 - '!docker/ffmpeg.sh'
-docker_project_version_scheme: semver
-docker_quality_platforms: []
+docker_quality_targets: []
 docker_registry: mizucopo
 docker_release_platforms: []
 docker_release_tag_prefix: ''
-docker_smoke_command: ffmpeg -version
+docker_version_scheme: semver
 project_description: RTSPストリームをMP4ファイルとして保存するDockerイメージ
 project_name: rtsp2storage
 project_version: 1.2.5
