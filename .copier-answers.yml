@@ -1,8 +1,7 @@
-_commit: 9b5df1c
+_commit: 5faa7fa
 _src_path: git@github.com:mizucopo/repo-template.git
 author_email: mizu.copo@gmail.com
 author_name: みず
-docker_quality_targets: []
 docker_registry: mizucopo
 docker_version_scheme: semver
 project_description: RTSPストリームをMP4ファイルとして保存するDockerイメージ

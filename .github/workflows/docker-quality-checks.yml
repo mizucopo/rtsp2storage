@@ -7,13 +7,21 @@ permissions:
   contents: read
 
 jobs:
-  docker-quality-checks:
-    runs-on: ubuntu-latest
-
+  docker-quality-platforms:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux/amd64
+            runner: ubuntu-latest
+          - platform: linux/arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     env:
       DOCKERFILE_PATH: "Dockerfile"
       DOCKER_BUILD_CONTEXT: "."
       LOCAL_IMAGE: repo-template-smoke:${{ github.sha }}
+      DOCKER_QUALITY_PLATFORM: ${{ matrix.platform }}
       DOCKER_TEST_IMAGE: repo-template-test:${{ github.sha }}
     steps:
       - name: Check out repository
@@ -29,12 +37,12 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Run Docker build checks
-        run: docker buildx build --check --file "$DOCKERFILE_PATH" "$DOCKER_BUILD_CONTEXT"
+        run: docker buildx build --check --platform "$DOCKER_QUALITY_PLATFORM" --file "$DOCKERFILE_PATH" "$DOCKER_BUILD_CONTEXT"
       - name: Detect Docker test stage
         id: stages
         shell: bash
         run: |
-          docker buildx build --call=targets,format=json --quiet --file "$DOCKERFILE_PATH" "$DOCKER_BUILD_CONTEXT" |
+          docker buildx build --call=targets,format=json --quiet --platform "$DOCKER_QUALITY_PLATFORM" --file "$DOCKERFILE_PATH" "$DOCKER_BUILD_CONTEXT" |
             jq -er '"test=" + (any(.targets[]; .name == "test") | tostring)' >> "$GITHUB_OUTPUT"
       - name: Build Docker test stage
         if: steps.stages.outputs.test == 'true'
@@ -43,6 +51,7 @@ jobs:
           context: "."
           file: "Dockerfile"
           target: test
+          platforms: ${{ matrix.platform }}
           load: true
           push: false
           tags: ${{ env.DOCKER_TEST_IMAGE }}
@@ -52,12 +61,15 @@ jobs:
         with:
           context: "."
           file: "Dockerfile"
+          platforms: ${{ matrix.platform }}
           load: true
           push: false
           tags: ${{ env.LOCAL_IMAGE }}
       - name: Run repository Docker smoke tests
         if: hashFiles('tests/docker_smoke.sh') != ''
         timeout-minutes: 10
+        env:
+          DOCKER_DEFAULT_PLATFORM: ${{ matrix.platform }}
         run: bash -- tests/docker_smoke.sh "$LOCAL_IMAGE"
 
       - name: Run repository post-build checks
@@ -68,3 +80,13 @@ jobs:
         if: always() && steps.checkout.outcome == 'success' && hashFiles('.github/scripts/docker-quality-hook.sh') != ''
         timeout-minutes: 5
         run: bash -- .github/scripts/docker-quality-hook.sh cleanup
+
+  docker-quality-checks:
+    needs: docker-quality-platforms
+    if: always()
+    runs-on: ubuntu-latest
+    env:
+      PLATFORM_RESULT: ${{ needs.docker-quality-platforms.result }}
+    steps:
+      - name: Require all Docker platform checks
+        run: test "$PLATFORM_RESULT" = success
