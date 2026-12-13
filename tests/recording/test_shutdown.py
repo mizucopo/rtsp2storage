@@ -10,7 +10,7 @@ import time
 import unittest
 
 
-ENTRYPOINT = Path(__file__).resolve().parents[2] / "docker" / "ffmpeg.sh"
+ENTRYPOINT = Path(__file__).resolve().parents[2] / "src" / "entrypoint.sh"
 
 
 class ShutdownTest(unittest.TestCase):
