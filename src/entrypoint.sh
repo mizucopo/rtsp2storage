@@ -2,7 +2,24 @@
 
 # 設定
 OUTPUT_DIR="/videos"
-YEAR=2
+timeout_seconds=60
+
+usage_error() {
+    echo "ERROR: Expected --timeout SECONDS (integer from 1 to 2147, no leading zeros)." >&2
+    exit 2
+}
+
+if [ "$#" -ne 0 ]; then
+    [ "$#" -eq 2 ] || usage_error
+    [ "$1" = "--timeout" ] || usage_error
+    # TCP's timeout is a signed int in microseconds. Bound the string before arithmetic.
+    case "$2" in
+        ''|0*|*[!0-9]*|?????*) usage_error ;;
+    esac
+    [ "$2" -le 2147 ] || usage_error
+    timeout_seconds=$2
+fi
+timeout_us=$((timeout_seconds * 1000000))
 
 # 環境変数チェック
 if [ -z "${RTSP_URL}" ]; then
@@ -28,29 +45,64 @@ echo "=== Debug Information ==="
 echo "RTSP_URL: [REDACTED]"
 echo "SEGMENT_TIME: '${SEGMENT_TIME}'"
 echo "OUTPUT_DIR: '${OUTPUT_DIR}'"
-echo "YEAR: '${YEAR}'"
+echo "Recording timeout: ${timeout_seconds}s"
 echo "=========================="
 
-echo "Starting directory creation for ${YEAR} years..."
+recording_date() {
+    value=$(date "$@" +%Y/%m/%d) || return 1
+    case "$value" in
+        [0-9][0-9][0-9][0-9]/[0-9][0-9]/[0-9][0-9]) echo "$value" ;;
+        *) return 1 ;;
+    esac
+}
 
-# YEAR年分のフォルダを作成
-total_days=$((YEAR * 365))
-echo "Total days to create: ${total_days}"
-
-i=0
-while [ $i -lt $total_days ]; do
-    future_date=$(date -d "+$i days" +%Y/%m/%d)
-    mkdir -p "${OUTPUT_DIR}/${future_date}"
-
-    # 進捗表示（100日ごと）
-    if [ $((i % 100)) -eq 0 ]; then
-        echo "Progress: Created directories up to day $i (${future_date})"
+prepare_directories() {
+    # Derive both paths from one snapshot, even if midnight falls between calls.
+    if ! today=$(recording_date) || ! tomorrow=$(recording_date -d "$today +1 day"); then
+        echo "ERROR: Cannot calculate recording dates." >&2
+        return 1
     fi
+    for day in "$today" "$tomorrow"; do
+        directory="$OUTPUT_DIR/$day"
+        if ! mkdir -p "$directory"; then
+            echo "ERROR: Cannot create recording directory $directory." >&2
+            return 1
+        fi
+        # mkdir -p also succeeds for existing directories on a read-only mount.
+        if ! probe=$(mktemp "$directory/.rtsp2storage.XXXXXX") || ! rm "$probe"; then
+            echo "ERROR: Cannot write to recording directory $directory." >&2
+            return 1
+        fi
+    done
+}
 
-    i=$((i + 1))
-done
+watch_directories() {
+    # Keep the hourly sleep interruptible and reap it on shutdown.
+    stopping=false
+    timer=
+    trap 'stopping=true; [ -z "$timer" ] || kill "$timer" 2>/dev/null || :' TERM INT
+    while [ "$stopping" = false ]; do
+        sleep 3600 &
+        timer=$!
+        [ "$stopping" = false ] || kill "$timer" 2>/dev/null || :
+        wait "$timer"
+        timer_status=$?
+        timer=
+        if [ "$stopping" = true ]; then
+            wait
+            return 0
+        fi
+        if [ "$timer_status" -ne 0 ] || ! prepare_directories; then
+            trap '' TERM INT
+            echo "ERROR: Recording directory refresh failed. Stopping FFmpeg." >&2
+            # Only the parent ($$) signals FFmpeg, even if docker stop races us.
+            kill -TERM "$$"
+            return 1
+        fi
+    done
+}
 
-echo "Directory creation completed."
+prepare_directories || exit 1
 
 # ネットワーク接続確認
 echo "Testing RTSP connection..."
@@ -91,38 +143,41 @@ filter_logs() {
     '
 }
 
-finish_logs() {
-    if [ -n "${log_pid:-}" ]; then
-        wait "$log_pid"
+finish_recording() {
+    trap '' TERM INT
+    recording_status=$1
+    kill -TERM "$watch_pid" 2>/dev/null || :
+    wait "$watch_pid"
+    # An immediate FFmpeg exit can stop the watcher before it installs its trap.
+    case "$?" in
+        0|143) ;;
+        *) [ "$recording_status" -ne 0 ] || recording_status=1 ;;
+    esac
+    if ! wait "$log_pid"; then
+        echo "ERROR: FFmpeg log filtering failed." >&2
+        [ "$recording_status" -ne 0 ] || recording_status=1
     fi
+    exit "$recording_status"
 }
 
-# 信号ハンドリング
 cleanup() {
     trap '' TERM INT
     echo "Received signal, gracefully shutting down FFmpeg..."
-    recording_pid=${ffmpeg_pid:-}
-    if [ -n "${recording_pid}" ]; then
-        kill -TERM "${recording_pid}" 2>/dev/null || :
-        wait "${recording_pid}" || :
-    fi
-    exec 4<&- 5>&-
-    finish_logs || :
-    exit 0
+    kill -TERM "$ffmpeg_pid" 2>/dev/null || :
+    wait "$ffmpeg_pid" || :
+    finish_recording 0
 }
 
-trap cleanup TERM INT
-
 echo "Starting FFmpeg recording..."
-echo "Command: ffmpeg -timeout 60 -rtsp_transport tcp -i [REDACTED] ..."
+echo "Command: ffmpeg -timeout $timeout_us -rtsp_transport tcp -i [REDACTED] ..."
 
 # RTSP AAC の key flag がない旧 FFmpeg でも音声を stream copy する。
 # 非同期実行にして親シェルの trap から終了・MP4 確定を待つ。
-# Defer shutdown until both children exist and the logger can drain FFmpeg.
+# Defer shutdown until all children exist and the logger can drain FFmpeg.
 shutdown_requested=false
 trap 'shutdown_requested=true' TERM INT
 ffmpeg \
-    -timeout 60 \
+    -timeout "$timeout_us" \
     -rtsp_transport tcp \
     -i "${RTSP_URL}" \
     -avoid_negative_ts make_zero \
@@ -135,20 +190,17 @@ ffmpeg \
     -reset_timestamps 1 \
     -movflags +faststart \
     -strftime 1 \
-    /videos/%Y/%m/%d/%H%M%S.mp4 >&5 2>&1 4<&- 5>&- &
+    "$OUTPUT_DIR/%Y/%m/%d/%H%M%S.mp4" >&5 2>&1 4<&- 5>&- &
 
 ffmpeg_pid=$!
 filter_logs <&4 >&2 4<&- 5>&- &
 log_pid=$!
 exec 4<&- 5>&-
+watch_directories &
+watch_pid=$!
 trap cleanup TERM INT
 if [ "$shutdown_requested" = true ]; then
     cleanup
 fi
 wait "$ffmpeg_pid"
-recording_status=$?
-if ! finish_logs; then
-    echo "ERROR: FFmpeg log filtering failed." >&2
-    [ "$recording_status" -ne 0 ] || recording_status=1
-fi
-exit "$recording_status"
+finish_recording "$?"

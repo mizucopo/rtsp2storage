@@ -21,7 +21,6 @@ class ShutdownTest(unittest.TestCase):
             binary.mkdir()
             commands = {
                 "date": "#!/bin/sh\nprintf '2026/10/13\\n'\n",
-                "mkdir": "#!/bin/sh\nexit 0\n",
                 "ffprobe": "#!/bin/sh\nexit 0\n",
                 "timeout": '#!/bin/sh\nshift\nexec "$@"\n',
                 "ffmpeg": f"#!{sys.executable}\n" + '''
@@ -59,8 +58,10 @@ while True:
                 env["SIGNAL_ON_START"] = "1"
             if child_exit is not None:
                 env["CHILD_EXIT"] = str(child_exit)
+            script = root / "entrypoint.sh"
+            script.write_text(ENTRYPOINT.read_text().replace("/videos", str(root / "videos")))
             process = subprocess.Popen(
-                ["/bin/sh", str(ENTRYPOINT)], env=env,
+                ["/bin/sh", str(script)], env=env,
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
             )
             try:
