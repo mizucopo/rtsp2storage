@@ -106,17 +106,17 @@ class RtspTimeoutTest(unittest.TestCase):
         ], timeout=5)
         self.assertGreater(int(count), more_than)
 
-    def stop_during_recording(self, recorder):
+    def start_recording(self, recorder):
         start_stream(recorder, self.frame)
         deadline = time.monotonic() + 3
         while not any(self.videos.rglob("*.mp4")):
             self.assertLess(time.monotonic(), deadline, "no MP4 opened")
             time.sleep(0.02)
-        self.process.terminate()
 
     def test_default_timeout_and_stop(self):
         with self.recording() as recorder:
-            self.stop_during_recording(recorder)
+            self.start_recording(recorder)
+            self.process.terminate()
             # Keep sending media until the recorder disconnects, like a live camera.
             for batch in range(1, 21):
                 time.sleep(0.05)
@@ -129,7 +129,11 @@ class RtspTimeoutTest(unittest.TestCase):
 
     def test_stop_while_input_is_stalled(self):
         with self.recording("--timeout", "1") as recorder:
-            self.stop_during_recording(recorder)
+            self.start_recording(recorder)
+            # Let FFmpeg drain the initial burst and block on the next TCP read.
+            time.sleep(0.4)
+            self.assertIsNone(self.process.poll())
+            self.process.terminate()
             self.assertIn("Received signal", self.finish())
             self.assert_finalized()
 

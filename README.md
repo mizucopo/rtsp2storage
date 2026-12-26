@@ -18,10 +18,13 @@ mkdir -p videos
 
 `RTSP_URL` を使用するストリームの URL に置き換えて起動します。
 初回は終了後もログを確認できるように、`--rm` を付けません。
+通信が途絶えていても[停止時](#停止削除と再試行)に最後の MP4 を確定できるよう、
+`--stop-timeout` でコンテナの停止猶予を 75 秒に設定します。
 
 ```sh
 docker run -d \
   --name rtsp2storage \
+  --stop-timeout 75 \
   -v "$(pwd)/videos:/videos" \
   -e RTSP_URL="rtsp://example.com/live" \
   -e SEGMENT_TIME="3600" \
@@ -58,7 +61,7 @@ docker logs rtsp2storage
 録画を止めるときは次のコマンドを実行します。すでに `exited` ならこの手順は不要です。
 通信が途絶えていると、FFmpeg は入力のタイムアウトまで待ってから最後の MP4 を確定することがあります。
 強制終了を避けるため、Docker の停止猶予には[録画のタイムアウト](#録画のタイムアウト)より
-長い時間を指定します。次は録画タイムアウトが既定の 60 秒の場合の例です。
+長い時間を指定します。起動時に停止猶予を設定しなかった場合も、次のように停止時に指定できます。
 
 ```sh
 docker stop --timeout 75 rtsp2storage
@@ -85,11 +88,13 @@ docker rm rtsp2storage
 ### 録画のタイムアウト
 
 録画中の RTSP/TCP 通信のタイムアウトは既定で 60 秒です。変更するときは、イメージ名の後に
-起動スクリプトと `--timeout 秒数` を指定します。次の例では 15 秒に設定します。
+起動スクリプトと `--timeout 秒数` を指定します。次の例では録画のタイムアウトを 15 秒、
+Docker の停止猶予を 30 秒に設定します。
 
 ```sh
 docker run -d \
   --name rtsp2storage \
+  --stop-timeout 30 \
   -v "$(pwd)/videos:/videos" \
   -e RTSP_URL="rtsp://example.com/live" \
   -e SEGMENT_TIME="3600" \
