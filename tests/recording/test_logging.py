@@ -14,7 +14,7 @@ URL = "rtsp://dummy-user:p%40ss+[.*]\\word@camera.invalid/live?token=private&x=1
 
 
 class LoggingTest(unittest.TestCase):
-    def run_entrypoint(self, url=URL, probe_exit=0, child_exit=0, failed_command=None):
+    def run_entrypoint(self, url=URL, probe_exit=0, child_exit=0, failed_command=None, options=()):
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
             binary = root / "bin"
@@ -23,11 +23,14 @@ class LoggingTest(unittest.TestCase):
             temporary_logs.mkdir()
             commands = {
                 "date": "#!/bin/sh\nprintf '2026/11/09\\n'\n",
-                "mkdir": "#!/bin/sh\nexit 0\n",
                 "timeout": '#!/bin/sh\nshift\nexec "$@"\n',
                 "ffprobe": f"#!{sys.executable}\n" + '''
 import os
+from pathlib import Path
 import sys
+Path(os.environ["FIXTURE_ROOT"], "probe").touch()
+if sys.argv[1:5] != ["-v", "error", "-timeout", "5000000"]:
+    sys.exit(1)
 print("Probe input " + os.environ["RTSP_URL"], flush=True)
 print("Probe error " + os.environ["RTSP_URL"], file=sys.stderr, flush=True)
 sys.exit(int(os.environ["PROBE_EXIT"]))
@@ -48,7 +51,9 @@ sys.stderr.flush()
 sys.exit(int(os.environ["CHILD_EXIT"]))
 ''',
             }
-            if failed_command is not None:
+            if failed_command == "mktemp":
+                commands["mktemp"] = '#!/bin/sh\n[ "$1" != -d ] || exit 1\nexec /usr/bin/mktemp "$@"\n'
+            elif failed_command is not None:
                 commands[failed_command] = "#!/bin/sh\nexit 1\n"
             for name, contents in commands.items():
                 path = binary / name
@@ -58,14 +63,45 @@ sys.exit(int(os.environ["CHILD_EXIT"]))
                    "RTSP_URL": url, "SEGMENT_TIME": "4",
                    "PROBE_EXIT": str(probe_exit), "CHILD_EXIT": str(child_exit),
                    "FIXTURE_ROOT": str(root), "TMPDIR": str(temporary_logs)}
+            script = root / "entrypoint.sh"
+            script.write_text(ENTRYPOINT.read_text().replace("/videos", str(root / "videos")))
             result = subprocess.run(
-                ["/bin/sh", str(ENTRYPOINT)], env=env,
+                ["/bin/sh", str(script), *options], env=env,
                 capture_output=True, text=True, timeout=10,
             )
             args_file = root / "args.json"
             args = json.loads(args_file.read_text()) if args_file.exists() else None
             self.assertEqual(list(temporary_logs.iterdir()), [], "temporary log files remain")
+            if options and args is None:
+                self.assertFalse((root / "probe").exists(), "invalid CLI reached ffprobe")
             return result, args
+
+    def test_recording_timeout_in_seconds_is_independent_of_probe(self):
+        for options, expected in (
+            ((), "60000000"), (("--timeout", "60"), "60000000"),
+            (("--timeout", "1"), "1000000"), (("--timeout", "2147"), "2147000000"),
+        ):
+            with self.subTest(options=options):
+                result, args = self.run_entrypoint(options=options)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("RTSP connection successful", result.stdout)
+                self.assertEqual(args.count("-timeout"), 1)
+                self.assertLess(args.index("-timeout"), args.index("-i"))
+                self.assertEqual(args[args.index("-timeout") + 1], expected)
+
+    def test_invalid_arguments_fail_before_connection(self):
+        for options in (
+            ("--timeout",), ("--timeout", ""), ("--timeout", "0"), ("--timeout", "-1"),
+            ("--timeout", "01"), ("--timeout", "0.1"), ("--timeout", " 5"), ("--timeout", "2148"),
+            ("--timeout", "9" * 1000), ("--timeout", URL), ("--other", "1"),
+            ("--timeout", "1", "--timeout", "2"), ("--timeout", "1", "extra"),
+        ):
+            with self.subTest(options=options):
+                result, args = self.run_entrypoint(options=options)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIsNone(args)
+                self.assertIn("--timeout", result.stderr)
+                self.assertNotIn(URL, result.stdout + result.stderr)
 
     def test_child_output_is_redacted_without_hiding_diagnostics(self):
         for url in (URL, "rtsps://user:pass@camera.invalid/live", "rtsp://camera.invalid/live"):
