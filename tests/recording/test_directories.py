@@ -40,6 +40,7 @@ else:
     sys.exit(1)
 ''',
             "sleep": """#!/bin/sh
+if [ "$1" = 0.2 ]; then exec /bin/sleep "$1"; fi
 [ "$1" -le 3600 ] || exit 1
 while [ ! -f tick ]; do /bin/sleep 0.02; done
 rm tick

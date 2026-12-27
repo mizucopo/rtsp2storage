@@ -102,6 +102,56 @@ watch_directories() {
     done
 }
 
+publish_segment() {
+    # Use the file's creation time even if several segments arrive in a burst.
+    # Some filesystems do not expose birth time. Use first observation there.
+    created=$(stat -c %W "$1") || return 1
+    if [ "$created" = 0 ]; then
+        stamp=$(date +%Y/%m/%d/%H%M%S) || return 1
+    else
+        stamp=$(date -d "@$created" +%Y/%m/%d/%H%M%S) || return 1
+    fi
+    base="$OUTPUT_DIR/$stamp"
+    target="$base.mp4"
+    suffix=0
+    # link(2) creates exactly this name or fails, even for a dangling symlink
+    # or directory. Only retry a collision, never replace the existing entry.
+    while ! error=$(link "$1" "$target" 2>&1); do
+        if [ ! -e "$target" ] && [ ! -L "$target" ]; then
+            echo "ERROR: Cannot save recording as $target: $error" >&2
+            return 1
+        fi
+        suffix=$((suffix + 1))
+        target=$(printf '%s_%03d.mp4' "$base" "$suffix")
+    done
+    echo "Recording to $target"
+}
+
+publish_segments() {
+    trap '' TERM INT
+    index=0
+    while :; do
+        # Check liveness first so even a fast exit drains every last segment.
+        finished=false
+        kill -0 "$ffmpeg_pid" 2>/dev/null || finished=true
+        segment="$segment_dir/$index.mp4"
+        if [ -f "$segment" ]; then
+            publish_segment "$segment" || return 1
+            # Wait for the muxer's completion record (or EOF on interruption)
+            # without polling throughout the recording. Never trust a path
+            # from the pipe. Only unlink our own private name.
+            IFS= read -r _ || :
+            rm "$segment" || return 1
+            index=$((index + 1))
+        elif [ "$finished" = true ]; then
+            rmdir "$segment_dir"
+            return
+        else
+            sleep 0.2 || return 1
+        fi
+    done
+}
+
 prepare_directories || exit 1
 
 # ネットワーク接続確認
@@ -121,6 +171,16 @@ exec 3<> "$log_dir/ffmpeg.log" || exit 1
 exec 4< "$log_dir/ffmpeg.log" || exit 1
 exec 5> "$log_dir/ffmpeg.log" || exit 1
 exec 3>&-
+
+mkfifo "$log_dir/segments" || exit 1
+exec 3<> "$log_dir/segments" || exit 1
+exec 6> "$log_dir/segments" || exit 1
+exec 7< "$log_dir/segments" || exit 1
+exec 3>&-
+
+# Never let the muxer open a public recording path with O_TRUNC. Its numeric
+# filenames are unique even if two rotations occur within the same second.
+segment_dir=$(mktemp -d "$OUTPUT_DIR/.rtsp2storage.XXXXXXXX") || exit 1
 
 filter_logs() {
     # Keep draining finalization diagnostics if the process group is signalled.
@@ -153,6 +213,10 @@ finish_recording() {
         0|143) ;;
         *) [ "$recording_status" -ne 0 ] || recording_status=1 ;;
     esac
+    if ! wait "$publisher_pid"; then
+        echo "ERROR: Recording publication failed. Check $segment_dir for unsaved segments." >&2
+        [ "$recording_status" -ne 0 ] || recording_status=1
+    fi
     if ! wait "$log_pid"; then
         echo "ERROR: FFmpeg log filtering failed." >&2
         [ "$recording_status" -ne 0 ] || recording_status=1
@@ -187,15 +251,21 @@ ffmpeg \
     -f segment \
     -segment_time "${SEGMENT_TIME}" \
     -segment_format mp4 \
+    -segment_list_type flat -segment_list pipe:6 \
     -reset_timestamps 1 \
     -movflags +faststart \
-    -strftime 1 \
-    "$OUTPUT_DIR/%Y/%m/%d/%H%M%S.mp4" >&5 2>&1 4<&- 5>&- &
+    "$segment_dir/%d.mp4" >&5 2>&1 4<&- 5>&- 7<&- &
 
 ffmpeg_pid=$!
-filter_logs <&4 >&2 4<&- 5>&- &
+exec 6>&-
+filter_logs <&4 >&2 4<&- 5>&- 7<&- &
 log_pid=$!
 exec 4<&- 5>&-
+(
+    publish_segments || { kill -TERM "$$" 2>/dev/null || :; exit 1; }
+) <&7 7<&- &
+publisher_pid=$!
+exec 7<&-
 watch_directories &
 watch_pid=$!
 trap cleanup TERM INT

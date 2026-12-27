@@ -65,7 +65,11 @@ class RtspTimeoutTest(unittest.TestCase):
             self.videos = root / "videos"
             script.write_text(ENTRYPOINT.read_text().replace("/videos", str(self.videos)))
             # Keep both media programs real even on hosts without GNU coreutils.
-            for name, body in (("date", "exec /bin/date +%Y/%m/%d"), ("timeout", 'shift; exec "$@"')):
+            for name, body in (
+                ("date", 'for format do :; done; exec /bin/date "$format"'),
+                ("stat", "echo 0"),  # Filesystem without GNU stat birth time.
+                ("timeout", 'shift; exec "$@"'),
+            ):
                 (root / name).write_text(f"#!/bin/sh\n{body}\n")
                 (root / name).chmod(0o755)
             env = {**os.environ, "PATH": f"{root}:{os.environ['PATH']}", "LC_ALL": "C",
@@ -109,7 +113,7 @@ class RtspTimeoutTest(unittest.TestCase):
     def start_recording(self, recorder):
         start_stream(recorder, self.frame)
         deadline = time.monotonic() + 3
-        while not any(self.videos.rglob("*.mp4")):
+        while not any(self.videos.glob("????/??/??/*.mp4")):
             self.assertLess(time.monotonic(), deadline, "no MP4 opened")
             time.sleep(0.02)
 
