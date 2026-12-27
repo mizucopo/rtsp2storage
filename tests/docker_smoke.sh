@@ -39,4 +39,6 @@ test -d /videos/2028/02/29
 test ! -e /videos/2028/03/01
 SH
 
+docker run --rm --network none -i "$image" /bin/sh -eu < tests/recording/collisions.sh
+
 exec docker run --rm --network none "$image" ffmpeg -version
