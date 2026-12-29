@@ -1,10 +1,10 @@
-# Alpine FFmpeg 比較（Issue #30）
+# Alpine FFmpeg の比較と検証範囲
 
 2026-10-13 に main `970a21aaf94bde29bebd517b8c23735099042328` の FFmpeg 7.1.1 と
 Alpine 3.24 配布 FFmpeg 8.1.2 を比較した。初回の停止・AAC 問題を修正し、同じ修正版で
 H.264/AAC・H.265/AAC の通常終了と Docker 停止を再比較した。全 30 MP4 が検証を通ったため、
 **この検証範囲で配布版を採用し、本番 Dockerfile を 136 行から 16 行へ簡素化する。**
-実カメラの制約・長時間録画の互換性は未確認で、Issue #30 の残件として扱う。
+実カメラの制約・長時間録画の互換性はこの比較では未確認。以前の移行経緯は [Issue #30](https://github.com/mizucopo/rtsp2storage/issues/30) を参照。
 
 ## 履歴・必要機能
 
@@ -17,8 +17,7 @@ bot の version・codec 制御という解釈は作者の要件として扱わ�
 必要機能は RTSP/TCP、ffprobe、映像・音声の stream copy、segment/MP4、timestamp flags、strftime 名。
 coreutils の date -d・timeout、Asia/Tokyo、/videos、RTSP_URL・SEGMENT_TIME と既定値は維持する。
 録画では x264/x265 エンコード・字幕・フォントを直接使用しない。実行時ライブラリを APK に任せ、
-ビルドツール・手動 COPY・依存列挙を削減する。Compose は prod/dev とも linux/amd64、workflow は
-native build で multiarch 指定なし。今回も録画は linux/amd64 に限定し、arm64 の互換性は保証しない。
+ビルドツール・手動 COPY・依存列挙を削減する。比較実施時点の録画は linux/amd64 に限定した。現在の配布・品質 CI は AMD64 / ARM64 の両方を対象とするが、この録画比較は ARM64 の実カメラ互換性を保証しない。
 
 ## 不具合の原因と修正
 
@@ -133,8 +132,7 @@ CI の予測値・統計的 benchmark ではない。サイズは初回 smoke �
 配布版は約 42 倍速くビルドでき、image は約 38% 大きかった。共有ライブラリを APK が管理するため、
 依存列挙の削減は image 縮小を意味しない。最終 Dockerfile の build checks・ローカル build、
 FFmpeg/ffprobe 起動、JST、ShellCheck、sh/bash 構文、Compose config、Python 回帰テスト・JSON parse、
-diff check は成功した。actionlint 1.7.12 は既存 .github/workflows/docker-release.yml の
-concurrency.queue: max が未対応で失敗する。他の診断はないが成功とは扱わず、チェックを緩めていない。
+diff check は成功した。当時の actionlint 1.7.12 では queue 非対応のため成功扱いにしなかった。現在の検査は [actionlint の導入と検証](actionlint.md) に従う。
 
 ## 再実行
 
@@ -152,11 +150,11 @@ docker buildx build --platform linux/amd64 --load -t rtsp2storage-compare-alpine
 python3 tests/ffmpeg/compare.py --baseline rtsp2storage-compare-source:local --candidate rtsp2storage-compare-alpine:local --server-image bluenviron/mediamtx@sha256:c7540465f868a02652118bea5a0daab12a29ac0f6cb8485abd535939ecddf886 --output ../ffmpeg-comparison/recordings
 ```
 
-alpine:3.24 と APK は更新されるため、再実行時の image ID・version・結果も確認する。
+Alpine の base image と APK は更新されるため、再実行時の image ID・version・結果を必ず記録する。
 
 ## 実環境で残る確認
 
 実カメラ、1 時間分割・長時間録画、断線・再接続、音声なし、AAC 以外の音声、arm64 の録画は未検証。
 実カメラ比較には対象 codec/profile・GOP・音声・分割設定、再現条件、検証用入力または許可された RTSP 接続が必要。
 認証情報の取得・設定・送信は行っていない。synthetic 比較を実運用全体の互換性とは扱わない。
-元の移行理由・対象制約が判明した場合も Issue #30 で確認し、再現ケースを追加する。
+元の移行理由や新たな対象制約が判明した場合は現行版の再現条件を整理し、新しい検証ケースで確認する。
